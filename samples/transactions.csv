@@ -1,0 +1,8 @@
+date,content,amount,type
+21/03/2020 10:20:11,Any text there,+100.000,Deposit
+20/03/2020 20:20:11,Any text there,-50.000,Withdraw
+22/03/2020 08:00:00,"Salary, March",15.000.000,Deposit
+22/03/2020 09:15:30,Electricity bill,1.250.000,Withdraw
+23/03/2020 14:45:00,Decimal amount is rejected,"100.000,50",Deposit
+24/03/2020 25:00:00,Invalid hour is rejected,+10.000,Deposit
+25/03/2020 11:11:11,Sign contradicts type,+20.000,Withdraw

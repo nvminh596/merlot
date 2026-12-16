@@ -1,0 +1,163 @@
+# Local environment only. All credentials below are dev defaults and can be overridden via env.
+name: merlot
+
+x-service-db: &service-db
+  NODE_ENV: production
+  LOG_LEVEL: info
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_NAME: bank_recon
+  DB_MIGRATIONS_RUN: 'true'
+
+x-service-deps: &service-deps
+  STORAGE_DRIVER: s3
+  STORAGE_BUCKET: imports
+  STORAGE_ENDPOINT: http://rustfs:9000
+  STORAGE_FORCE_PATH_STYLE: 'true'
+  STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-recon}
+  STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-recon_dev_pw}
+  AUTH_JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:-recon}:${RABBITMQ_PASSWORD:-recon_dev_pw}@rabbitmq:5672
+
+x-service-build: &service-build
+  context: ..
+  dockerfile: deploy/Dockerfile
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: bank_recon
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_pw}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_svc_dev_pw}
+      IMPORT_DB_PASSWORD: ${IMPORT_DB_PASSWORD:-import_svc_dev_pw}
+      TRANSACTION_DB_PASSWORD: ${TRANSACTION_DB_PASSWORD:-transaction_svc_dev_pw}
+    ports:
+      - '127.0.0.1:${POSTGRES_HOST_PORT:-55432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d bank_recon']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-recon}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-recon_dev_pw}
+    ports:
+      - '127.0.0.1:5672:5672'
+      - '127.0.0.1:15672:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # S3-compatible object storage (MinIO no longer publishes images). The entrypoint creates the
+  # buckets listed in buckets.json on start, with public access blocked by default.
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-recon}
+      RUSTFS_SECRET_KEY: ${STORAGE_SECRET_KEY:-recon_dev_pw}
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_BOOTSTRAP_ENDPOINT: http://127.0.0.1:9000
+    ports:
+      - '127.0.0.1:9000:9000'
+      - '127.0.0.1:9001:9001'
+    volumes:
+      - objectdata:/data
+      - ./rustfs/buckets.json:/etc/rustfs/bootstrap/buckets.json:ro
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:9000/health']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  auth-service:
+    build:
+      <<: *service-build
+      args: { APP: auth-service }
+    environment:
+      <<: *service-db
+      PORT: 3001
+      DB_USER: auth_svc
+      DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_svc_dev_pw}
+      JWT_PRIVATE_KEY_FILE: /app/keys/jwt-private.pem
+      JWT_GENERATE_KEY: 'true'
+      SEED_CLIENTS: >-
+        [{"clientId":"backoffice","name":"Back office","secret":"${BACKOFFICE_CLIENT_SECRET:-backoffice_dev_secret}","scopes":["imports:write","imports:read","transactions:read"]},
+        {"clientId":"partner-demo","name":"Second client (ownership tests)","secret":"${PARTNER_CLIENT_SECRET:-partner_demo_dev_secret}","scopes":["imports:write","imports:read","transactions:read"]}]
+    volumes:
+      - authkeys:/app/keys
+    ports:
+      - '127.0.0.1:3001:3001'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:3001/health || exit 1']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  import-service:
+    build:
+      <<: *service-build
+      args: { APP: import-service }
+    environment:
+      <<: [*service-db, *service-deps]
+      PORT: 3002
+      DB_USER: import_svc
+      DB_PASSWORD: ${IMPORT_DB_PASSWORD:-import_svc_dev_pw}
+    ports:
+      - '127.0.0.1:3002:3002'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:3002/health || exit 1']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  transaction-service:
+    build:
+      <<: *service-build
+      args: { APP: transaction-service }
+    environment:
+      <<: [*service-db, *service-deps]
+      PORT: 3003
+      DB_USER: transaction_svc
+      DB_PASSWORD: ${TRANSACTION_DB_PASSWORD:-transaction_svc_dev_pw}
+      # Bounded heap: streaming keeps the working set small, so let V8 collect early.
+      NODE_OPTIONS: --max-old-space-size=192
+    mem_limit: 512m
+    ports:
+      - '127.0.0.1:3003:3003'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:3003/health || exit 1']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  objectdata:
+  authkeys:

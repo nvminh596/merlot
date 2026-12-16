@@ -1,0 +1,29 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+apps/*/.env
+.DS_Store
+apps/*/.keys/
+tmp/
+# stray tsc output next to sources (builds go to dist/)
+/libs/**/*.js
+/libs/**/*.js.map
+/apps/**/*.js
+/apps/**/*.js.map
+# env variants (keep the documented examples)
+.env.*
+!.env.example
+# private keys anywhere
+*.pem
+*.key
+# logs, editors, OS
+*.log
+npm-debug.log*
+.idea/
+.vscode/
+Thumbs.db
+# personal Claude Code settings
+.claude/settings.local.json
+CLAUDE.local.md
